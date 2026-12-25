@@ -359,8 +359,20 @@ class PdfTocAnalyzeDialog(QDialog):
     # --- おまかせモードの自動判定 ---------------------------------------------
 
     def start_auto_detect(self, allow_cover: bool) -> None:
-        """ダイアログが表示されてから自動判定を走らせるよう予約する"""
-        QTimer.singleShot(0, lambda: self.run_auto_detect(allow_cover))
+        """ダイアログが表示されてから自動判定を走らせるよう予約する
+
+        ダイアログが持つタイマーにして、閉じた後に発火しないようにする。
+        """
+        self._auto_allow_cover = allow_cover
+        self._auto_timer = QTimer(self)
+        self._auto_timer.setSingleShot(True)
+        self._auto_timer.timeout.connect(self._on_auto_timer)
+        self._auto_timer.start(0)
+
+    def _on_auto_timer(self):
+        """予約した自動判定。発火前に閉じられていたら何もしない(Claude にも送らない)"""
+        if self.isVisible():
+            self.run_auto_detect(self._auto_allow_cover)
 
     def run_auto_detect(self, allow_cover: bool) -> str:
         """テキスト検出 → (許可されていれば)章扉検出の順に試す

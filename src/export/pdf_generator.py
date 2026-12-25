@@ -2,6 +2,7 @@
 """PDF生成機能"""
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Callable
 import img2pdf
@@ -46,7 +47,11 @@ class PdfGenerator:
         """
         output_path.parent.mkdir(parents=True, exist_ok=True)
         # 書きかけのPDFを本来の名前で残さないよう、別名に書いてから置き換える
-        part_path = output_path.with_name(output_path.name + ".part")
+        fd, part_name = tempfile.mkstemp(
+            dir=output_path.parent, prefix=f".{output_path.name}.", suffix=".part"
+        )
+        os.close(fd)
+        part_path = Path(part_name)
         try:
             if not ocr:
                 total = len(image_paths)

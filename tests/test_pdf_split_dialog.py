@@ -193,12 +193,18 @@ def test_auto_open_starts_detection_with_permission(qapp, pdf_path, monkeypatch)
     assert [r.name_edit.text() for r in dialog._chapter_rows] == ["第1章", "第2章"]
 
 
-def test_auto_detect_schedules_analyze(qapp, pdf_path, monkeypatch):
-    """auto_detect=True なら、解析画面を開く処理を予約する"""
-    scheduled = []
-    monkeypatch.setattr(
-        "src.ui.pdf_split_dialog.QTimer.singleShot",
-        lambda ms, fn: scheduled.append(ms),
-    )
-    PdfSplitDialog(pdf_path, auto_detect=True)
-    assert scheduled == [0]
+def test_auto_detect_schedules_analyze(qapp, pdf_path):
+    """auto_detect=True なら、ダイアログに紐づくタイマーで解析画面を開く予約をする"""
+    dialog = PdfSplitDialog(pdf_path, auto_detect=True)
+    assert dialog._auto_timer.isActive()
+    dialog._auto_timer.stop()  # 後のテストで発火させない
+
+
+def test_auto_analyze_skipped_when_dialog_not_visible(qapp, pdf_path, monkeypatch):
+    """予約の発火前にダイアログが閉じていたら、解析画面を開かない"""
+    dialog = PdfSplitDialog(pdf_path, auto_detect=True)
+    dialog._auto_timer.stop()
+    opened = []
+    monkeypatch.setattr(dialog, "_open_toc_analyze", lambda auto=False: opened.append(auto))
+    dialog._on_auto_timer()  # 非表示のまま発火
+    assert opened == []

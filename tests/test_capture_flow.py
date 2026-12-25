@@ -366,3 +366,32 @@ def test_auto_mode_cleans_images_when_all_in_pdf(auto_env):
 
     assert not (window.output_dir / "images").exists()
     auto_env["split_cls"].assert_called_once()
+
+
+def test_auto_mode_locks_start_while_building_pdf(auto_env):
+    """結合PDFを作っている間は、開始ボタンも設定も触れない"""
+    window = auto_env["window"]
+    seen = {}
+
+    def generate(paths, out, **kw):
+        seen["start"] = window.start_btn.isEnabled()
+        seen["auto"] = window.auto_mode_check.isEnabled()
+        seen["claude"] = window.claude_cover_check.isEnabled()
+        out.write_bytes(b"%PDF")
+
+    auto_env["generator"].generate.side_effect = generate
+    _capture_sequence(auto_env, ["red", "green", "green", "green"])
+
+    assert seen == {"start": False, "auto": False, "claude": False}
+    assert window.start_btn.isEnabled() is True  # 終わったら戻る
+
+
+def test_auto_mode_end_of_book_does_not_wait_for_ok(auto_env, monkeypatch):
+    """おまかせモードで本の最後に達したときは、OK待ちの警告を出さずに先へ進む"""
+    from PyQt6.QtWidgets import QMessageBox
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
+    _capture_sequence(auto_env, ["red", "green", "green", "green"])
+
+    assert warnings == []
+    auto_env["split_cls"].assert_called_once()

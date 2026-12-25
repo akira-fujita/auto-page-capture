@@ -692,3 +692,15 @@ def test_cover_button_click_still_asks_for_confirmation(qapp, monkeypatch):
     )
     d.cover_btn.click()
     assert asked == [1]
+
+
+def test_start_auto_detect_uses_owned_timer_and_skips_when_hidden(qapp, monkeypatch):
+    """自動判定はダイアログに紐づくタイマーで予約し、非表示なら走らせない"""
+    d, _, _ = _dialog([], page_count=100)
+    d.start_auto_detect(True)
+    assert d._auto_timer.isActive()
+    d._auto_timer.stop()
+    ran = []
+    monkeypatch.setattr(d, "run_auto_detect", lambda allow_cover: ran.append(allow_cover))
+    d._on_auto_timer()
+    assert ran == []

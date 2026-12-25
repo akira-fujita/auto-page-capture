@@ -145,3 +145,21 @@ def test_cancel_leaves_no_output(saved_image_paths, tmp_path):
             ocr_engine=FakeOcrEngine([]), on_page=on_page,
         )
     assert list(tmp_path.iterdir()) == []
+
+
+def test_cancel_does_not_touch_unrelated_part_file(saved_image_paths, tmp_path):
+    """同じ名前の .part が既にあっても、自分が作っていないものは消さない"""
+    from src.export.pdf_generator import GenerationCancelled
+    out = tmp_path / "out.pdf"
+    other = tmp_path / "out.pdf.part"
+    other.write_bytes(b"other")
+
+    def on_page(done, total):
+        raise GenerationCancelled()
+
+    with pytest.raises(GenerationCancelled):
+        PdfGenerator().generate(
+            saved_image_paths, out, ocr=True, ocr_engine=FakeOcrEngine([]), on_page=on_page
+        )
+    assert other.read_bytes() == b"other"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out.pdf.part"]

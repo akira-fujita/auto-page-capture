@@ -118,9 +118,13 @@ class PdfSplitDialog(QDialog):
         self._add_chapter_row("第1章", 1)
         self._update_ranges()
 
+        # おまかせモード: 表示されたら解析画面を開いて章の判定を始める。
+        # ダイアログが持つタイマーにして、閉じた後に発火しないようにする
+        self._auto_timer = QTimer(self)
+        self._auto_timer.setSingleShot(True)
+        self._auto_timer.timeout.connect(self._on_auto_timer)
         if auto_detect:
-            # おまかせモード: 表示されたら解析画面を開いて章の判定を始める
-            QTimer.singleShot(0, lambda: self._open_toc_analyze(auto=True))
+            self._auto_timer.start(0)
 
     def _init_ui(self):
         """UIを初期化"""
@@ -299,6 +303,11 @@ class PdfSplitDialog(QDialog):
         num = len(self._chapter_rows) + 1
         self._add_chapter_row(f"第{num}章", default_start)
         self._update_ranges()
+
+    def _on_auto_timer(self):
+        """予約した自動判定。発火前に閉じられていたら何もしない"""
+        if self.isVisible():
+            self._open_toc_analyze(auto=True)
 
     def _open_toc_analyze(self, auto: bool = False):
         """目次解析ダイアログを開き、確定したら章行を置換

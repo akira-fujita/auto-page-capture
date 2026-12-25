@@ -436,7 +436,7 @@ class MainWindow(QMainWindow):
         if self._repeat_count >= self.MAX_SAME_REPEATS:
             repeats = self._repeat_count
             del self.captured_images[-repeats:]
-            self._stop_with_message(
+            self._stop_at_end_of_book(
                 f"同じ画面が{repeats + 1}回続いたため止めました。"
                 "本の最後に達したか、ページ送りが効いていません。\n"
                 f"重なった{repeats}枚はPDFの対象から外しました"
@@ -482,6 +482,15 @@ class MainWindow(QMainWindow):
         self.is_capturing = False
         QMessageBox.warning(self, "キャプチャを停止しました", message)
         self._finish_capture()
+
+    def _stop_at_end_of_book(self, message: str):
+        """同じ画面が続いて止まったとき。おまかせモードではこれが普通の終わり方なので、
+        OK 待ちの警告を出さずにそのまま先へ進む"""
+        if self.auto_mode_check.isChecked():
+            self.is_capturing = False
+            self._finish_capture()
+        else:
+            self._stop_with_message(message)
 
     def _bring_target_to_front(self):
         """対象ウィンドウをフォアグラウンドに移動"""
@@ -546,8 +555,11 @@ class MainWindow(QMainWindow):
     def _finish_capture(self):
         """キャプチャ完了処理"""
         self.is_capturing = False
-        self._set_settings_locked(False)
-        self.start_btn.setEnabled(True)
+        auto = self.auto_mode_check.isChecked() and bool(self.captured_images)
+        if not auto:
+            # おまかせモードは結合PDFと分割画面が終わるまでロックしたままにする
+            self._set_settings_locked(False)
+            self.start_btn.setEnabled(True)
         self.finish_btn.setEnabled(False)
         self.warning_label.setVisible(False)
         self.progress_bar.setVisible(False)
@@ -561,8 +573,16 @@ class MainWindow(QMainWindow):
                 f"キャプチャ完了: {len(self.captured_images)}ページ"
             )
 
-            if self.auto_mode_check.isChecked():
-                self._run_auto_pipeline()
+            if auto:
+                try:
+                    self._run_auto_pipeline(
+                        list(self.captured_images), self.output_dir,
+                        self.claude_cover_check.isChecked(),
+                        self.keep_images_check.isChecked(),
+                    )
+                finally:
+                    self._set_settings_locked(False)
+                    self.start_btn.setEnabled(True)
                 return
 
             # 章分割ダイアログを表示
@@ -580,36 +600,44 @@ class MainWindow(QMainWindow):
         self.page_spin.setEnabled(not checked)
         self.claude_cover_check.setEnabled(checked)
 
-    def _run_auto_pipeline(self):
-        """撮れた画像から OCR 付き結合PDFを作り、章を自動判定する分割画面を開く"""
-        merged_path = self.output_dir / "merged.pdf"
-        if not self._generate_merged_with_progress(merged_path):
+    def _run_auto_pipeline(
+        self, images: list[Path], output_dir: Path, allow_cover: bool, keep_images: bool
+    ):
+        """撮れた画像から OCR 付き結合PDFを作り、章を自動判定する分割画面を開く
+
+        途中で設定が変わっても影響を受けないよう、使う値は引数で固定して受け取る。
+        """
+        merged_path = output_dir / "merged.pdf"
+        if not self._generate_merged_with_progress(images, merged_path):
             return  # 画像は残っているので、既存PDFの分割や再実行で続きができる
 
         # PDFの対象外(重複で外した分など)の画像がある間は消さない
-        if not self.keep_images_check.isChecked() and not self.file_manager.images_not_in(
-            self.output_dir, self.captured_images
-        ):
-            self.file_manager.cleanup_images(self.output_dir)
+        if not keep_images and not self.file_manager.images_not_in(output_dir, images):
+            self.file_manager.cleanup_images(output_dir)
 
         from src.ui.pdf_split_dialog import PdfSplitDialog
         dialog = PdfSplitDialog(
             merged_path,
             self,
-            output_dir=self.output_dir,
+            output_dir=output_dir,
             auto_detect=True,
-            allow_cover_detect=self.claude_cover_check.isChecked(),
+            allow_cover_detect=allow_cover,
         )
         dialog.exec()
 
-    def _generate_merged_with_progress(self, path: Path) -> bool:
+    def _generate_merged_with_progress(self, images: list[Path], path: Path) -> bool:
         """進捗ダイアログを出しながら OCR 付き結合PDFを作る。できたら True"""
-        total = len(self.captured_images)
+        total = len(images)
         progress = QProgressDialog(
             "文字を読み取って結合PDFを作っています…", "キャンセル", 0, total, self
         )
         progress.setWindowTitle("結合PDFを作成")
+        # 作成中にメイン画面を操作させない(再開始などで出力先が入れ替わるのを防ぐ)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(0)
+        # 最後のページで自動的に閉じると、直前のキャンセルを取りこぼすので自分で閉じる
+        progress.setAutoReset(False)
+        progress.setAutoClose(False)
 
         def on_page(done: int, _total: int):
             progress.setValue(done)
@@ -619,14 +647,12 @@ class MainWindow(QMainWindow):
                 raise GenerationCancelled()
 
         try:
-            self.pdf_generator.generate(
-                self.captured_images, path, ocr=True, on_page=on_page
-            )
+            self.pdf_generator.generate(images, path, ocr=True, on_page=on_page)
         except GenerationCancelled:
             QMessageBox.information(
                 self, "中止しました",
                 "結合PDFの作成をやめました。撮影した画像は残っています。\n"
-                f"{self.output_dir / 'images'}",
+                f"{path.parent / 'images'}",
             )
             return False
         except Exception as e:
