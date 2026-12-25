@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QGroupBox, QTableWidget, QTableWidgetItem,
     QMessageBox, QApplication, QProgressDialog,
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 
 from src.export.toc_analyzer import (
     ClaudeTocEngine, ChapterRange, TocEntry, compute_offset, entries_to_chapters, is_chapter,
@@ -164,7 +164,7 @@ class PdfTocAnalyzeDialog(QDialog):
             "claude を呼ばないので利用枠を消費しません。①②の指定は不要です。\n"
             "文字情報を持たないPDF（スキャン・画面キャプチャ）では使えません。"
         )
-        self.text_btn.clicked.connect(self._run_text_detect)
+        self.text_btn.clicked.connect(lambda: self._run_text_detect())
         layout.addWidget(self.text_btn)
 
         # 目次にページ番号が印字されていない本（Kindleの画面キャプチャ等）向け
@@ -174,7 +174,7 @@ class PdfTocAnalyzeDialog(QDialog):
             "章扉ページそのものを探すため、①②の指定は不要です。\n"
             "ページ画像を claude CLI に送るので、Claude の利用枠を消費します。"
         )
-        self.cover_btn.clicked.connect(self._run_cover_detect)
+        self.cover_btn.clicked.connect(lambda: self._run_cover_detect())
         layout.addWidget(self.cover_btn)
 
         self.summary_label = QLabel(); layout.addWidget(self.summary_label)
@@ -289,8 +289,12 @@ class PdfTocAnalyzeDialog(QDialog):
         "heading": "本文見出し",
     }
 
-    def _run_text_detect(self):
-        """しおり・本文テキストから章を検出して表に出す"""
+    def _run_text_detect(self, quiet: bool = False) -> str:
+        """しおり・本文テキストから章を検出して表に出す
+
+        戻り値: "text"(物理ページで検出)/ "toc"(目次の印字ページ)/ "none" / "error"。
+        quiet=True なら「見つからない」系の案内を出さない(自動判定で次の手を試すため)。
+        """
         try:
             result = self.splitter.detect_chapters_auto(self.pdf_path)
         except Exception as e:
@@ -298,24 +302,28 @@ class PdfTocAnalyzeDialog(QDialog):
                 self, "エラー",
                 f"テキストからの検出に失敗しました:\n{e}\n\n手動でページを入力してください。",
             )
-            return
+            return "error"
 
         if not result.has_text_layer:
+            if quiet:
+                return "none"
             QMessageBox.information(
                 self, "テキストがありません",
                 "このPDFは文字情報を含まないため、テキストからは検出できません。\n"
                 "（スキャンや画面キャプチャのPDFの可能性があります）\n"
                 "「章扉を全ページから検出」をお試しください。",
             )
-            return
+            return "none"
 
         if not result.chapters:
+            if quiet:
+                return "none"
             QMessageBox.information(
                 self, "章が見つかりません",
                 "しおりからも本文テキストからも章を検出できませんでした。\n"
                 "目次解析か章扉検出をお試しください。",
             )
-            return
+            return "none"
 
         if result.source == "toc":
             # 目次の印字ページは物理ページではないので、既存のアンカー補正を通す
@@ -330,20 +338,50 @@ class PdfTocAnalyzeDialog(QDialog):
                 "使いました。\n"
                 "②のアンカー（印刷ページ = PDFページ）が正しいか確認してください。",
             )
-            return
+            return "toc"
 
         chapters = self._validate_covers(result.chapters)
         if not chapters:
+            if quiet:
+                return "none"
             QMessageBox.information(
                 self, "章が見つかりません",
                 "検出したページがPDFの範囲外でした。手動でページを入力してください。",
             )
-            return
+            return "none"
 
         self._apply_detected_pages(
             chapters, mode="text",
             source_label=self._TEXT_SOURCE_LABELS.get(result.source, "テキスト"),
         )
+        return "text"
+
+    # --- おまかせモードの自動判定 ---------------------------------------------
+
+    def start_auto_detect(self, allow_cover: bool) -> None:
+        """ダイアログが表示されてから自動判定を走らせるよう予約する"""
+        QTimer.singleShot(0, lambda: self.run_auto_detect(allow_cover))
+
+    def run_auto_detect(self, allow_cover: bool) -> str:
+        """テキスト検出 → (許可されていれば)章扉検出の順に試す
+
+        allow_cover はメイン画面のチェックで同意済みとみなし、確認ダイアログは出さない。
+        戻り値: "text" / "toc" / "cover" / "none"
+        """
+        outcome = self._run_text_detect(quiet=True)
+        if outcome in ("text", "toc"):
+            return outcome
+        if outcome == "error":
+            return "none"  # 失敗の案内は _run_text_detect が出している
+        if allow_cover:
+            self._run_cover_detect(confirm=False)
+            return "cover" if self.result_ranges else "none"
+        QMessageBox.information(
+            self, "章が見つかりません",
+            "文字情報から章を見つけられませんでした。\n"
+            "「章扉を全ページから検出」を使うか、手動でページを入力してください。",
+        )
+        return "none"
 
     # --- 章扉から検出（目次にページ番号が無い本向け） -----------------------
 
@@ -411,10 +449,13 @@ class PdfTocAnalyzeDialog(QDialog):
                 sheet_builder=title_sheet_builder,
             )
 
-    def _run_cover_detect(self):
-        """章扉検出を実行し、結果を章範囲として表に出す"""
-        # ページ画像が外部（Claude）に渡り、利用枠も消費するので必ず確認する
-        answer = QMessageBox.question(
+    def _run_cover_detect(self, confirm: bool = True):
+        """章扉検出を実行し、結果を章範囲として表に出す
+
+        confirm=False はおまかせモード用(メイン画面のチェックで同意済み)。
+        """
+        # ページ画像が外部（Claude）に渡り、利用枠も消費するので確認する
+        answer = QMessageBox.StandardButton.Yes if not confirm else QMessageBox.question(
             self, "章扉から検出",
             f"全 {self.page_count} ページをサムネイル化して claude CLI に送り、"
             "章扉ページを探します。\n"
