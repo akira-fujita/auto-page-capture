@@ -399,11 +399,7 @@ class ChapterDialog(QDialog):
 
     def _images_not_in_list(self) -> list[Path]:
         """images フォルダにあるが、今回の出力対象リストに無い画像"""
-        images_dir = self.output_dir / "images"
-        if not images_dir.exists():
-            return []
-        listed = {Path(p).resolve() for p in self.image_paths}
-        return sorted(p for p in images_dir.glob("*.png") if p.resolve() not in listed)
+        return self.file_manager.images_not_in(self.output_dir, self.image_paths)
 
     def _pages_not_in_any_pdf(self) -> list[int]:
         """今回の出力でどのPDFにも入らないページ番号(1始まり)を返す"""

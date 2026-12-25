@@ -607,3 +607,100 @@ def test_cover_detect_failure_shows_single_message(qapp, monkeypatch):
     d._run_cover_detect()
 
     assert [kind for kind, _ in shown] == ["critical"], shown
+
+
+def test_auto_detect_uses_text_first(qapp, monkeypatch):
+    """自動判定はテキスト検出を先に試し、見つかれば章扉検出に進まない"""
+    from src.export.pdf_splitter import DetectionResult
+    d, _, _ = _dialog([], page_count=100)
+    monkeypatch.setattr(
+        d.splitter, "detect_chapters_auto",
+        lambda path: DetectionResult([("第1章", 10), ("第2章", 40)], "heading", True),
+        raising=False,
+    )
+    cover_calls = []
+    monkeypatch.setattr(d, "_detect_covers_with_progress", lambda: cover_calls.append(1) or [])
+
+    assert d.run_auto_detect(allow_cover=True) == "text"
+    assert cover_calls == []
+    assert len(d.result_ranges) == 2
+
+
+def test_auto_detect_falls_back_to_cover_without_confirm(qapp, monkeypatch):
+    """テキストが無ければ、確認ダイアログを出さずに章扉検出する(許可済みのとき)"""
+    from src.export.pdf_splitter import DetectionResult
+    d, _, _ = _dialog([], page_count=100)
+    monkeypatch.setattr(
+        d.splitter, "detect_chapters_auto",
+        lambda path: DetectionResult([], "none", False), raising=False,
+    )
+
+    def no_question(*a, **k):
+        raise AssertionError("確認ダイアログを出してはいけない")
+
+    monkeypatch.setattr(QMessageBox, "question", no_question)
+    monkeypatch.setattr(d, "_detect_covers_with_progress", lambda: [("第1章", 5), ("第2章", 50)])
+    infos = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: infos.append(a))
+
+    assert d.run_auto_detect(allow_cover=True) == "cover"
+    assert [(c.name, c.start) for c in d.result_ranges] == [("第1章", 4), ("第2章", 49)]
+    assert infos == []  # テキストが無い旨の案内は出さない
+
+
+def test_auto_detect_without_cover_permission_reports_once(qapp, monkeypatch):
+    """Claude を使わない設定で見つからなければ、案内を1回だけ出す"""
+    from src.export.pdf_splitter import DetectionResult
+    d, _, _ = _dialog([], page_count=100)
+    monkeypatch.setattr(
+        d.splitter, "detect_chapters_auto",
+        lambda path: DetectionResult([], "none", True), raising=False,
+    )
+    cover_calls = []
+    monkeypatch.setattr(d, "_detect_covers_with_progress", lambda: cover_calls.append(1) or [])
+    infos = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: infos.append(a))
+
+    assert d.run_auto_detect(allow_cover=False) == "none"
+    assert cover_calls == []
+    assert len(infos) == 1
+
+
+def test_auto_detect_toc_only_does_not_send_to_claude(qapp, monkeypatch):
+    """目次の印字ページしか取れなければ、アンカー確認に任せて Claude には送らない"""
+    from src.export.pdf_splitter import DetectionResult
+    d, _, _ = _dialog([], page_count=100)
+    monkeypatch.setattr(
+        d.splitter, "detect_chapters_auto",
+        lambda path: DetectionResult([("第1章", 1), ("第2章", 30)], "toc", True),
+        raising=False,
+    )
+    cover_calls = []
+    monkeypatch.setattr(d, "_detect_covers_with_progress", lambda: cover_calls.append(1) or [])
+
+    assert d.run_auto_detect(allow_cover=True) == "toc"
+    assert cover_calls == []
+
+
+def test_cover_button_click_still_asks_for_confirmation(qapp, monkeypatch):
+    """ボタンから章扉検出を押したときは、従来どおり確認ダイアログを出す"""
+    d, _, _ = _dialog([], page_count=100)
+    asked = []
+    monkeypatch.setattr(
+        QMessageBox, "question",
+        lambda *a, **k: asked.append(1) or QMessageBox.StandardButton.No,
+    )
+    d.cover_btn.click()
+    assert asked == [1]
+
+
+def test_start_auto_detect_uses_owned_timer_and_skips_when_hidden(qapp, monkeypatch):
+    """自動判定はダイアログに紐づくタイマーで予約し、非表示なら走らせない"""
+    d, _, _ = _dialog([], page_count=100)
+    d.start_auto_detect(True)
+    assert d._auto_timer.isActive()
+    d._auto_timer.stop()
+    ran = []
+    monkeypatch.setattr(d, "run_auto_detect", lambda allow_cover: ran.append(allow_cover))
+    d._on_auto_timer()
+    assert ran == []

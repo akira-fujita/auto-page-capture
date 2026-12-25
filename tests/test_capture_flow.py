@@ -264,3 +264,134 @@ def test_gradual_change_is_not_treated_as_repeats(capture_env):
 
     assert window.is_capturing is True
     assert len(window.captured_images) == 4
+
+
+# --- おまかせモード ---------------------------------------------------------
+
+@pytest.fixture
+def auto_env(capture_env, monkeypatch):
+    """おまかせモードをオンにし、PDF生成と分割画面を差し替える"""
+    from unittest.mock import MagicMock
+    window = capture_env["window"]
+    window.auto_mode_check.setChecked(True)
+    generator = MagicMock()
+    generator.generate.side_effect = lambda paths, out, **kw: out.write_bytes(b"%PDF")
+    window.pdf_generator = generator
+    split_cls = MagicMock()
+    monkeypatch.setattr("src.ui.pdf_split_dialog.PdfSplitDialog", split_cls)
+    capture_env.update(generator=generator, split_cls=split_cls)
+    return capture_env
+
+
+def _capture_sequence(env, colors):
+    env["ss"].capture_region.side_effect = [Image.new("RGB", (40, 60), c) for c in colors]
+    window = env["window"]
+    window._start_capture()
+    for _ in colors:
+        if not window.is_capturing:
+            break
+        window._capture_page()
+
+
+def test_auto_mode_disables_page_count(capture_env):
+    """おまかせモードではページ数を入れない。Claude の設定はおまかせモードのときだけ"""
+    window = capture_env["window"]
+    assert window.auto_mode_check.isChecked() is False  # 既定はオフ
+    assert window.claude_cover_check.isChecked() is True
+    assert window.claude_cover_check.isEnabled() is False
+    window.auto_mode_check.setChecked(True)
+    assert window.page_spin.isEnabled() is False
+    assert window.claude_cover_check.isEnabled() is True
+    window.auto_mode_check.setChecked(False)
+    assert window.page_spin.isEnabled() is True
+
+
+def test_auto_mode_runs_until_repeats_then_opens_split_dialog(auto_env):
+    """最後まで撮って止まったら、OCR付き結合PDFを作り、自動判定つきで分割画面を開く"""
+    window = auto_env["window"]
+    _capture_sequence(auto_env, ["red", "green", "blue", "blue", "blue"])
+
+    assert window.total_pages == window.AUTO_MAX_PAGES
+    args, kwargs = auto_env["generator"].generate.call_args
+    assert len(args[0]) == 3
+    assert args[1] == window.output_dir / "merged.pdf"
+    assert kwargs["ocr"] is True
+    auto_env["split_cls"].assert_called_once()
+    s_args, s_kwargs = auto_env["split_cls"].call_args
+    assert s_args[0] == window.output_dir / "merged.pdf"
+    assert s_kwargs["output_dir"] == window.output_dir
+    assert s_kwargs["auto_detect"] is True
+    assert s_kwargs["allow_cover_detect"] is True
+    assert auto_env["dialog_cls"].call_count == 0  # ChapterDialog は開かない
+
+
+def test_auto_mode_generation_cancel_keeps_images_and_skips_split(auto_env):
+    """結合PDFの生成をやめたら、分割画面に進まず、画像は消さない"""
+    from src.export.pdf_generator import GenerationCancelled
+    window = auto_env["window"]
+    window.keep_images_check.setChecked(False)
+    auto_env["generator"].generate.side_effect = GenerationCancelled()
+    _capture_sequence(auto_env, ["red", "green", "green", "green"])
+
+    auto_env["split_cls"].assert_not_called()
+    assert len(list((window.output_dir / "images").glob("*.png"))) == 4
+
+
+def test_auto_mode_no_pages_does_nothing(auto_env):
+    """1枚も撮れなければ、結合PDFも分割画面も出さない"""
+    auto_env["ss"].capture_region.side_effect = RuntimeError("画面収録の権限がありません")
+    window = auto_env["window"]
+    window._start_capture()
+    window._capture_page()
+
+    auto_env["generator"].generate.assert_not_called()
+    auto_env["split_cls"].assert_not_called()
+
+
+def test_auto_mode_keeps_excluded_images_even_when_not_keeping(auto_env):
+    """画像を残さない設定でも、PDFから外した重複画像があれば images を消さない"""
+    window = auto_env["window"]
+    window.keep_images_check.setChecked(False)
+    _capture_sequence(auto_env, ["red", "green", "green", "green"])
+
+    assert len(list((window.output_dir / "images").glob("*.png"))) == 4
+
+
+def test_auto_mode_cleans_images_when_all_in_pdf(auto_env):
+    """画像を残さない設定で、全画像がPDFに入っていれば従来どおり削除する"""
+    window = auto_env["window"]
+    window.keep_images_check.setChecked(False)
+    window.AUTO_MAX_PAGES = 2  # 上限に達して止まるケース
+    _capture_sequence(auto_env, ["red", "green"])
+
+    assert not (window.output_dir / "images").exists()
+    auto_env["split_cls"].assert_called_once()
+
+
+def test_auto_mode_locks_start_while_building_pdf(auto_env):
+    """結合PDFを作っている間は、開始ボタンも設定も触れない"""
+    window = auto_env["window"]
+    seen = {}
+
+    def generate(paths, out, **kw):
+        seen["start"] = window.start_btn.isEnabled()
+        seen["auto"] = window.auto_mode_check.isEnabled()
+        seen["claude"] = window.claude_cover_check.isEnabled()
+        out.write_bytes(b"%PDF")
+
+    auto_env["generator"].generate.side_effect = generate
+    _capture_sequence(auto_env, ["red", "green", "green", "green"])
+
+    assert seen == {"start": False, "auto": False, "claude": False}
+    assert window.start_btn.isEnabled() is True  # 終わったら戻る
+
+
+def test_auto_mode_end_of_book_does_not_wait_for_ok(auto_env, monkeypatch):
+    """おまかせモードで本の最後に達したときは、OK待ちの警告を出さずに先へ進む"""
+    from PyQt6.QtWidgets import QMessageBox
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
+    _capture_sequence(auto_env, ["red", "green", "green", "green"])
+
+    assert warnings == []
+    auto_env["split_cls"].assert_called_once()

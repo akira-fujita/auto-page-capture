@@ -26,6 +26,17 @@ class FileManager:
         images_dir.mkdir(parents=True, exist_ok=True)
         return images_dir / f"page_{page_number:03d}.png"
 
+    def images_not_in(self, output_dir: Path, paths: list[Path]) -> list[Path]:
+        """images フォルダにあって paths に無い画像(名前順)
+
+        重複で PDF の対象から外した画像などを、まとめて消さないために使う。
+        """
+        images_dir = output_dir / "images"
+        if not images_dir.exists():
+            return []
+        listed = {Path(p).resolve() for p in paths}
+        return sorted(p for p in images_dir.glob("*.png") if p.resolve() not in listed)
+
     def cleanup_images(self, output_dir: Path) -> None:
         """画像ディレクトリを削除"""
         images_dir = output_dir / "images"

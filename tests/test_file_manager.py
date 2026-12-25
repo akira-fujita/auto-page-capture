@@ -91,3 +91,15 @@ def test_create_split_output_directory_creates_unique_dirs_per_call():
         sub2 = fm.create_split_output_directory(parent, "sample")
         assert sub1 != sub2
         assert sub1.exists() and sub2.exists()
+
+
+def test_images_not_in_lists_extra_images(tmp_path):
+    """images にあって、渡したリストに無い画像を名前順で返す"""
+    from PIL import Image
+    from src.export.file_manager import FileManager
+    fm = FileManager(base_path=tmp_path)
+    assert fm.images_not_in(tmp_path, []) == []
+    paths = [fm.get_image_path(tmp_path, i) for i in range(1, 5)]
+    for p in paths:
+        Image.new("RGB", (5, 5)).save(p, "PNG")
+    assert fm.images_not_in(tmp_path, paths[:2]) == paths[2:]

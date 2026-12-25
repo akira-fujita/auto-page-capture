@@ -118,3 +118,48 @@ def test_ocr_pdf_without_dpi_keeps_pixel_size(tmp_path):
     PdfGenerator().generate([path], out, ocr=True, ocr_engine=FakeOcrEngine([]))
     box = PdfReader(str(out)).pages[0].mediabox
     assert (round(float(box.width)), round(float(box.height))) == (200, 300)
+
+
+def test_on_page_reports_progress(saved_image_paths, tmp_path):
+    """各ページの後に (済んだ枚数, 全体) を通知する"""
+    calls = []
+    PdfGenerator().generate(
+        saved_image_paths, tmp_path / "out.pdf", ocr=True,
+        ocr_engine=FakeOcrEngine([]), on_page=lambda d, t: calls.append((d, t)),
+    )
+    assert calls == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_cancel_leaves_no_output(saved_image_paths, tmp_path):
+    """途中で中断したら、出力も書きかけのファイルも残さない"""
+    from src.export.pdf_generator import GenerationCancelled
+
+    def on_page(done, total):
+        if done == 2:
+            raise GenerationCancelled()
+
+    out = tmp_path / "out.pdf"
+    with pytest.raises(GenerationCancelled):
+        PdfGenerator().generate(
+            saved_image_paths, out, ocr=True,
+            ocr_engine=FakeOcrEngine([]), on_page=on_page,
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cancel_does_not_touch_unrelated_part_file(saved_image_paths, tmp_path):
+    """同じ名前の .part が既にあっても、自分が作っていないものは消さない"""
+    from src.export.pdf_generator import GenerationCancelled
+    out = tmp_path / "out.pdf"
+    other = tmp_path / "out.pdf.part"
+    other.write_bytes(b"other")
+
+    def on_page(done, total):
+        raise GenerationCancelled()
+
+    with pytest.raises(GenerationCancelled):
+        PdfGenerator().generate(
+            saved_image_paths, out, ocr=True, ocr_engine=FakeOcrEngine([]), on_page=on_page
+        )
+    assert other.read_bytes() == b"other"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out.pdf.part"]
