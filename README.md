@@ -23,6 +23,7 @@ A macOS desktop tool that automatically captures Kindle app pages and converts t
 - macOS
 - Python 3.10+
 - スクリーン録画権限 / Screen recording permission（システム設定 > プライバシーとセキュリティ > 画面収録 / System Settings > Privacy & Security > Screen Recording）
+- アクセシビリティ権限 / Accessibility permission（ページ送りのキー送信に必要 / required to send page-turn keys. システム設定 > プライバシーとセキュリティ > アクセシビリティ / System Settings > Privacy & Security > Accessibility）
 
 ## インストール / Installation
 
@@ -100,6 +101,12 @@ Place `resources/app.png` (1024x1024 recommended) or `resources/app.icns` before
 
 - キャプチャ中は対象ウィンドウを動かさないでください / Do not move the target window during capture
 - 他のウィンドウを前面に出さないでください / Do not bring other windows to the foreground
+- 撮影のたびに対象ウィンドウの位置を取り直します。開始時にウィンドウが見つからない場合は、Kindle で本を開いてから「更新」を押して選び直してください / The target window's position is re-read before every shot. If it cannot be found at start, open the book in Kindle, press "更新" and reselect it
+- カスタム領域で撮るときも、ページ送りのキーを送る対象ウィンドウ（Kindle）の選択が必要です / Even in custom-region mode, a target window (Kindle) must be selected to receive page-turn keys
+- 撮影とキー送信の前に、対象アプリと対象ウィンドウ（同じアプリの別ウィンドウではないこと）が前面にあるかを確かめます。前面に戻せないときは撮影もキー送信もせず、続けるか終えるかを尋ねます / Before each shot and key press, the app checks that the target app and window (not another window of the same app) are frontmost. If it cannot be brought back, nothing is captured or sent and you are asked whether to continue
+- 同じ画面が3回続くと、本の最後に達したかページ送りが効いていないとみなして止めます。重なった分は PDF の対象から外しますが、画像ファイルは `images/` に残ります。ページ数は多めに指定して構いません / Capture stops when the same screen appears 3 times in a row (end of book or page turn not working). The repeats are left out of the PDF but the image files stay in `images/`, so you can set a generous page count
+- Retina ディスプレイでは物理解像度のまま保存します（OCR の精度を上げるため。画像の容量は等倍表示の約4倍） / On Retina displays images are saved at physical resolution (better OCR; files are about 4x larger)
+- 元画像を残さない設定でも、どの PDF にも入らないページ（章別 PDF だけを出し、前付けが章に含まれない場合など）があれば元画像は削除しません / Even with "keep images" off, source images are not deleted if some pages are not in any exported PDF
 
 ## プロジェクト構成 / Project Structure
 
@@ -113,6 +120,7 @@ auto-page-capture/
 │   ├── capture/
 │   │   ├── window_manager.py        # macOSウィンドウ管理 / Window management
 │   │   ├── screenshot.py            # スクリーンショット / Screenshot capture
+│   │   ├── page_compare.py          # 同じ画面かの判定 / Same-page detection
 │   │   └── page_navigator.py        # ページ送り / Page navigation
 │   ├── export/
 │   │   ├── file_manager.py          # ファイル管理 / File management

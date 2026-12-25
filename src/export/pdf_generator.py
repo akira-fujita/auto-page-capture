@@ -54,7 +54,12 @@ class PdfGenerator:
         c = canvas.Canvas(str(output_path))
         for image_path in image_paths:
             with Image.open(image_path) as im:
-                width, height = im.size
+                px_w, px_h = im.size
+                dpi = im.info.get("dpi")
+            # dpi があれば(Retina の撮影画像)72dpi 換算の論理サイズにする。
+            # 無ければ従来どおり 1px = 1pt
+            scale = 72 / float(dpi[0]) if dpi and dpi[0] else 1.0
+            width, height = px_w * scale, px_h * scale
             c.setPageSize((width, height))
             c.drawImage(str(image_path), 0, 0, width=width, height=height)
 

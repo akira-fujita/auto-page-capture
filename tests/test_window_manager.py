@@ -31,3 +31,9 @@ def test_get_content_bounds_excludes_titlebar():
     # タイトルバー(28px)を除外
     assert content["y"] == 128
     assert content["height"] == 572
+
+
+def test_get_window_by_id_returns_none_for_missing_window():
+    """存在しないウィンドウIDなら None を返す"""
+    wm = WindowManager()
+    assert wm.get_window_by_id(999999999) is None

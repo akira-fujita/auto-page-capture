@@ -397,6 +397,24 @@ class ChapterDialog(QDialog):
         self._update_chapter_list()
         self._update_thumbnails()
 
+    def _images_not_in_list(self) -> list[Path]:
+        """images フォルダにあるが、今回の出力対象リストに無い画像"""
+        images_dir = self.output_dir / "images"
+        if not images_dir.exists():
+            return []
+        listed = {Path(p).resolve() for p in self.image_paths}
+        return sorted(p for p in images_dir.glob("*.png") if p.resolve() not in listed)
+
+    def _pages_not_in_any_pdf(self) -> list[int]:
+        """今回の出力でどのPDFにも入らないページ番号(1始まり)を返す"""
+        if self.merge_check.isChecked():
+            return []
+        covered: set[int] = set()
+        if self.chapter_pdf_check.isChecked():
+            for chapter in self.chapters:
+                covered.update(range(chapter.start, chapter.end + 1))
+        return [i + 1 for i in range(len(self.image_paths)) if i not in covered]
+
     def _export_pdfs(self):
         """PDFを出力"""
         if not self.merge_check.isChecked() and not self.chapter_pdf_check.isChecked():
@@ -428,9 +446,23 @@ class ChapterDialog(QDialog):
                     self.pdf_generator.generate(chapter_images, pdf_path, ocr=ocr)
                     exported_files.append(pdf_path)
 
-            # 元画像を削除
+            # どのPDFにも入らなかったページ(1始まり)。あれば元画像は消さない
+            uncovered = self._pages_not_in_any_pdf()
+            kept_note = ""
+            excluded = self._images_not_in_list()
             if not self.keep_images:
-                self.file_manager.cleanup_images(self.output_dir)
+                if excluded:
+                    kept_note = (
+                        "\n\nPDFの対象から外した画像があるため、元画像は残しました"
+                        f"（{', '.join(p.name for p in excluded)}）。"
+                    )
+                elif uncovered:
+                    kept_note = (
+                        "\n\nどのPDFにも入っていないページがあるため、元画像は残しました"
+                        f"（{', '.join(str(n) for n in uncovered)}枚目）。"
+                    )
+                else:
+                    self.file_manager.cleanup_images(self.output_dir)
 
             # 完了メッセージ
             file_list = "\n".join(f"  - {p.name}" for p in exported_files)
@@ -438,6 +470,7 @@ class ChapterDialog(QDialog):
                 self,
                 "完了",
                 f"PDFを出力しました。\n\n出力先: {self.output_dir}\n\nファイル:\n{file_list}"
+                f"{kept_note}"
             )
 
             # デスクトップ通知

@@ -98,3 +98,23 @@ def test_generate_without_ocr_matches_img2pdf_bytes(saved_image_paths):
         gen.generate(saved_image_paths, output)
         actual = output.read_bytes()
         assert actual == expected
+
+
+def test_ocr_pdf_uses_image_dpi_for_page_size(tmp_path):
+    """144dpi(Retina 2倍)の画像は、OCR付きPDFでも論理サイズのページになる"""
+    path = tmp_path / "retina.png"
+    Image.new("RGB", (200, 300), "white").save(path, "PNG", dpi=(144, 144))
+    out = tmp_path / "out.pdf"
+    PdfGenerator().generate([path], out, ocr=True, ocr_engine=FakeOcrEngine([]))
+    box = PdfReader(str(out)).pages[0].mediabox
+    assert (round(float(box.width)), round(float(box.height))) == (100, 150)
+
+
+def test_ocr_pdf_without_dpi_keeps_pixel_size(tmp_path):
+    """dpi の無い画像は従来どおり 1px = 1pt のページになる"""
+    path = tmp_path / "plain.png"
+    Image.new("RGB", (200, 300), "white").save(path, "PNG")
+    out = tmp_path / "out.pdf"
+    PdfGenerator().generate([path], out, ocr=True, ocr_engine=FakeOcrEngine([]))
+    box = PdfReader(str(out)).pages[0].mediabox
+    assert (round(float(box.width)), round(float(box.height))) == (200, 300)

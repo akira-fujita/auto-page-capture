@@ -12,11 +12,15 @@ from PyQt6.QtCore import Qt, QTimer, QRect
 from src.capture.window_manager import WindowManager, WindowInfo
 from src.capture.screenshot import Screenshot
 from src.capture.page_navigator import PageNavigator, Direction
+from src.capture.page_compare import is_same_page
 from src.export.file_manager import FileManager
 
 
 class MainWindow(QMainWindow):
     """メインウィンドウ"""
+
+    # 直前と同じ画面がこの回数続いたら止める(=同じ画面が3回並んだら)
+    MAX_SAME_REPEATS = 2
 
     def __init__(self):
         super().__init__()
@@ -32,6 +36,8 @@ class MainWindow(QMainWindow):
         self.total_pages = 0
         self.output_dir: Path | None = None
         self.custom_region: QRect | None = None  # カスタム領域
+        # キャプチャ実行ごとの番号。古いタイマーの発火を見分けるのに使う
+        self._session = 0
 
         self._init_ui()
         self._refresh_windows()
@@ -50,10 +56,10 @@ class MainWindow(QMainWindow):
         window_layout = QHBoxLayout(window_group)
         self.window_combo = QComboBox()
         self.window_combo.setMinimumWidth(250)
-        refresh_btn = QPushButton("更新")
-        refresh_btn.clicked.connect(self._refresh_windows)
+        self.refresh_btn = QPushButton("更新")
+        self.refresh_btn.clicked.connect(self._refresh_windows)
         window_layout.addWidget(self.window_combo)
-        window_layout.addWidget(refresh_btn)
+        window_layout.addWidget(self.refresh_btn)
         layout.addWidget(window_group)
 
         # キャプチャ領域
@@ -278,13 +284,29 @@ class MainWindow(QMainWindow):
             return
 
         idx = self.window_combo.currentIndex()
-        if self.window_area_radio.isChecked() and idx < 0:
+        # カスタム領域でもページ送りのキーは対象ウィンドウへ送るので、選択は必須
+        if not (0 <= idx < len(self.windows)):
+            QMessageBox.warning(
+                self, "エラー", "ページ送りのキーを送る対象ウィンドウを選んでください"
+            )
+            return
+
+        # 一覧を更新した後に本を開いた・ウィンドウを動かした場合に備えて取り直す
+        if self._refresh_target_window() is None:
+            QMessageBox.warning(
+                self, "エラー",
+                "対象ウィンドウが見つかりません。\n"
+                "Kindle で本を開いてから「更新」を押し、選び直してください。"
+            )
             return
 
         self.is_capturing = True
+        self._session += 1
         self.current_page = 0
         self.total_pages = self.page_spin.value()
         self.captured_images = []
+        self._repeat_anchor = None
+        self._repeat_count = 0
 
         # 方向を設定
         self.page_navigator.set_direction(self._get_selected_direction())
@@ -293,7 +315,8 @@ class MainWindow(QMainWindow):
         self.file_manager.base_path = Path(self.path_edit.text())
         self.output_dir = self.file_manager.create_output_directory("kindle_capture")
 
-        # UI更新
+        # UI更新(実行中は対象ウィンドウを切り替えさせない)
+        self._set_settings_locked(True)
         self.start_btn.setEnabled(False)
         self.finish_btn.setEnabled(True)
         self.progress_bar.setRange(0, self.total_pages)
@@ -305,12 +328,40 @@ class MainWindow(QMainWindow):
         self._bring_target_to_front()
 
         # 少し待ってからキャプチャ開始
-        QTimer.singleShot(500, self._capture_page)
+        self._schedule(500, self._capture_page)
+
+    def _schedule(self, ms: int, callback):
+        """今回のキャプチャ実行に紐づけてコールバックを予約する
+
+        途中終了や再開始の後に古い予約が発火しても、何もしない。
+        """
+        session = self._session
+
+        def fire():
+            if self.is_capturing and session == self._session:
+                callback()
+
+        QTimer.singleShot(ms, fire)
 
     def _capture_page(self):
         """1ページをキャプチャ"""
-        if not self.is_capturing or self.current_page >= self.total_pages:
+        if not self.is_capturing:
+            # 途中終了済み。完了処理は _finish_early が済ませている
+            return
+        if self.current_page >= self.total_pages:
             self._finish_capture()
+            return
+        # 他のアプリや通知が重なった画面を撮らないよう、前面を確かめてから撮る
+        self._run_when_target_front(self._capture_current_page)
+
+    def _capture_current_page(self):
+        """対象が前面にある前提で、いまの画面を1枚撮って保存する"""
+        # 対象ウィンドウを取り直す(撮影の直前に最新の座標を使うため)
+        window = self._refresh_target_window()
+        if window is None:
+            self._stop_with_message(
+                "対象ウィンドウが見つからなくなったため、ここまでで止めました。"
+            )
             return
 
         # キャプチャ領域を決定
@@ -322,32 +373,80 @@ class MainWindow(QMainWindow):
             height = self.custom_region.height()
         else:
             # ウィンドウのコンテンツ領域を使用
-            idx = self.window_combo.currentIndex()
-            window = self.windows[idx]
             bounds = self.window_manager.get_content_bounds(window["bounds"])
             x = bounds["x"]
             y = bounds["y"]
             width = bounds["width"]
             height = bounds["height"]
 
-        # スクリーンショット撮影
-        image = self.screenshot.capture_region(x, y, width, height)
-
-        # 保存
-        path = self.file_manager.get_image_path(self.output_dir, self.current_page + 1)
-        self.screenshot.save_image(image, path)
+        # スクリーンショット撮影・保存
+        # (Qt のスロットで例外が漏れるとアプリごと落ち、撮れた分も失うため捕まえる)
+        try:
+            image = self.screenshot.capture_region(x, y, width, height)
+            path = self.file_manager.get_image_path(self.output_dir, self.current_page + 1)
+            self.screenshot.save_image(image, path)
+        except Exception as e:
+            self._stop_with_message(f"撮影・保存に失敗したため止めました。\n{e}")
+            return
         self.captured_images.append(path)
 
         self.current_page += 1
         self.progress_bar.setValue(self.current_page)
 
+        # 本の最後に達した・ページ送りが効いていない、を見つける
+        # 比べる相手は「同じ画面が続き始めた最初の1枚」。直前の1枚と比べると、
+        # 少しずつ変わる画面を同じと見なし続けてしまう
+        if self._repeat_anchor is not None and is_same_page(self._repeat_anchor, image):
+            self._repeat_count += 1
+        else:
+            self._repeat_count = 0
+            self._repeat_anchor = image
+        if self._repeat_count >= self.MAX_SAME_REPEATS:
+            repeats = self._repeat_count
+            del self.captured_images[-repeats:]
+            self._stop_with_message(
+                f"同じ画面が{repeats + 1}回続いたため止めました。"
+                "本の最後に達したか、ページ送りが効いていません。\n"
+                f"重なった{repeats}枚はPDFの対象から外しました"
+                "(画像ファイルは images フォルダに残っています)。"
+            )
+            return
+
         if self.current_page < self.total_pages:
             # 対象ウィンドウをフォアグラウンドに戻す
             self._bring_target_to_front()
             # フォーカス移動を待ってからページ送り
-            QTimer.singleShot(200, self._navigate_and_schedule_next)
+            self._schedule(200, self._navigate_and_schedule_next)
         else:
             self._finish_capture()
+
+    def _set_settings_locked(self, locked: bool):
+        """キャプチャ中に対象ウィンドウ・撮影領域を変えられないようにする"""
+        for widget in (
+            self.window_combo, self.refresh_btn,
+            self.window_area_radio, self.custom_area_radio,
+        ):
+            widget.setEnabled(not locked)
+        # 領域選択ボタンは「カスタム領域」が選ばれているときだけ使える
+        self.select_region_btn.setEnabled(
+            not locked and self.custom_area_radio.isChecked()
+        )
+
+    def _refresh_target_window(self) -> WindowInfo | None:
+        """選択中のウィンドウをIDで取り直し、一覧の情報も最新にする"""
+        idx = self.window_combo.currentIndex()
+        if not (0 <= idx < len(self.windows)):
+            return None
+        latest = self.window_manager.get_window_by_id(self.windows[idx]["id"])
+        if latest is not None:
+            self.windows[idx] = latest
+        return latest
+
+    def _stop_with_message(self, message: str):
+        """キャプチャを止め、理由を伝えてから撮れた分で完了処理をする"""
+        self.is_capturing = False
+        QMessageBox.warning(self, "キャプチャを停止しました", message)
+        self._finish_capture()
 
     def _bring_target_to_front(self):
         """対象ウィンドウをフォアグラウンドに移動"""
@@ -355,17 +454,64 @@ class MainWindow(QMainWindow):
         if idx >= 0 and idx < len(self.windows):
             self.window_manager.bring_to_front(self.windows[idx]["pid"])
 
+    def _target_is_front(self) -> bool:
+        """対象アプリが前面にあり、そのアプリの一番手前が対象ウィンドウか"""
+        idx = self.window_combo.currentIndex()
+        if not (0 <= idx < len(self.windows)):
+            return False
+        target = self.windows[idx]
+        if self.window_manager.frontmost_pid() != target["pid"]:
+            return False
+        # 同じアプリの別ウィンドウ(Kindle の別の本など)が手前なら送らない
+        return self.window_manager.frontmost_window_id(target["pid"]) == target["id"]
+
+    def _run_when_target_front(self, action, retried: bool = False):
+        """対象アプリが前面にあるときだけ action を実行する
+
+        前面でなければ1回だけ前面化し直して確かめる。それでも戻らなければ、
+        撮影もキー送信もせずに続けるか終えるかを尋ねる(別アプリへキーを送らないため)。
+        """
+        if self._target_is_front():
+            action()
+            return
+        if not retried:
+            self._bring_target_to_front()
+            self._schedule(300, lambda: self._run_when_target_front(action, retried=True))
+            return
+        answer = QMessageBox.question(
+            self,
+            "対象ウィンドウが前面にありません",
+            "対象のウィンドウを前面に出せませんでした。\n"
+            "Kindle を前面に戻して続けますか？\n"
+            "「いいえ」を選ぶと、撮れた分で終えます。",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._bring_target_to_front()
+            self._schedule(500, lambda: self._run_when_target_front(action, retried=True))
+        else:
+            self.is_capturing = False
+            self._finish_capture()
+
     def _navigate_and_schedule_next(self):
         """ページ送りして次のキャプチャをスケジュール"""
         if not self.is_capturing:
             return
-        self.page_navigator.next_page()
+        self._run_when_target_front(self._press_next_and_schedule)
+
+    def _press_next_and_schedule(self):
+        """次ページのキーを送り、待ち時間の後に撮影を予約する"""
+        try:
+            self.page_navigator.next_page()
+        except Exception as e:
+            self._stop_with_message(f"ページ送りに失敗したため止めました。\n{e}")
+            return
         interval_ms = self.interval_slider.value() * 100
-        QTimer.singleShot(interval_ms, self._capture_page)
+        self._schedule(interval_ms, self._capture_page)
 
     def _finish_capture(self):
         """キャプチャ完了処理"""
         self.is_capturing = False
+        self._set_settings_locked(False)
         self.start_btn.setEnabled(True)
         self.finish_btn.setEnabled(False)
         self.warning_label.setVisible(False)
