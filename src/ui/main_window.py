@@ -6,7 +6,8 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QComboBox, QPushButton, QSpinBox, QSlider,
     QRadioButton, QButtonGroup, QCheckBox, QLineEdit,
-    QFileDialog, QProgressBar, QMessageBox, QGroupBox,
+    QFileDialog, QProgressBar, QMessageBox, QGroupBox, QProgressDialog,
+    QApplication,
 )
 from PyQt6.QtCore import Qt, QTimer, QRect
 from src.capture.window_manager import WindowManager, WindowInfo
@@ -14,6 +15,7 @@ from src.capture.screenshot import Screenshot
 from src.capture.page_navigator import PageNavigator, Direction
 from src.capture.page_compare import is_same_page
 from src.export.file_manager import FileManager
+from src.export.pdf_generator import PdfGenerator, GenerationCancelled
 
 
 class MainWindow(QMainWindow):
@@ -21,6 +23,8 @@ class MainWindow(QMainWindow):
 
     # 直前と同じ画面がこの回数続いたら止める(=同じ画面が3回並んだら)
     MAX_SAME_REPEATS = 2
+    # おまかせモードの撮影上限。実際は同じ画面が続いたところで止まる
+    AUTO_MAX_PAGES = 9999
 
     def __init__(self):
         super().__init__()
@@ -28,6 +32,7 @@ class MainWindow(QMainWindow):
         self.screenshot = Screenshot()
         self.page_navigator = PageNavigator()
         self.file_manager = FileManager()
+        self.pdf_generator = PdfGenerator()
 
         self.windows: list[WindowInfo] = []
         self.captured_images: list[Path] = []
@@ -108,6 +113,21 @@ class MainWindow(QMainWindow):
         page_layout.addStretch()
         settings_layout.addLayout(page_layout)
 
+        # おまかせモード: 最後まで撮影 → 結合PDF → 章を判定した分割画面
+        self.auto_mode_check = QCheckBox("おまかせモード（最後まで撮影して章を判定）")
+        self.auto_mode_check.setToolTip(
+            "本の最後まで撮影し、同じ画面が続いたら止めます。\n"
+            "続けて OCR 付きの結合PDFを作り、章を自動判定した分割画面を開きます。"
+        )
+        self.auto_mode_check.toggled.connect(self._on_auto_mode_toggled)
+        settings_layout.addWidget(self.auto_mode_check)
+        self.claude_cover_check = QCheckBox(
+            "文字から章が見つからなければ Claude で章扉を探す（ページ画像を Claude に送ります）"
+        )
+        self.claude_cover_check.setChecked(True)
+        self.claude_cover_check.setEnabled(False)
+        settings_layout.addWidget(self.claude_cover_check)
+
         # ページ送り方向
         direction_layout = QHBoxLayout()
         direction_layout.addWidget(QLabel("ページ送り方向:"))
@@ -184,6 +204,9 @@ class MainWindow(QMainWindow):
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
         layout.addWidget(self.progress_bar)
+        self.status_label = QLabel("")
+        self.status_label.setVisible(False)
+        layout.addWidget(self.status_label)
 
         # 注意事項
         self.warning_label = QLabel(
@@ -303,7 +326,9 @@ class MainWindow(QMainWindow):
         self.is_capturing = True
         self._session += 1
         self.current_page = 0
-        self.total_pages = self.page_spin.value()
+        self.total_pages = (
+            self.AUTO_MAX_PAGES if self.auto_mode_check.isChecked() else self.page_spin.value()
+        )
         self.captured_images = []
         self._repeat_anchor = None
         self._repeat_count = 0
@@ -319,7 +344,13 @@ class MainWindow(QMainWindow):
         self._set_settings_locked(True)
         self.start_btn.setEnabled(False)
         self.finish_btn.setEnabled(True)
-        self.progress_bar.setRange(0, self.total_pages)
+        if self.auto_mode_check.isChecked():
+            # 終わりが分からないので、割合でなく撮れた枚数を出す
+            self.progress_bar.setRange(0, 0)
+            self.status_label.setText("0 ページ撮影済み")
+            self.status_label.setVisible(True)
+        else:
+            self.progress_bar.setRange(0, self.total_pages)
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(True)
         self.warning_label.setVisible(True)
@@ -392,6 +423,7 @@ class MainWindow(QMainWindow):
 
         self.current_page += 1
         self.progress_bar.setValue(self.current_page)
+        self.status_label.setText(f"{self.current_page} ページ撮影済み")
 
         # 本の最後に達した・ページ送りが効いていない、を見つける
         # 比べる相手は「同じ画面が続き始めた最初の1枚」。直前の1枚と比べると、
@@ -424,9 +456,12 @@ class MainWindow(QMainWindow):
         """キャプチャ中に対象ウィンドウ・撮影領域を変えられないようにする"""
         for widget in (
             self.window_combo, self.refresh_btn,
-            self.window_area_radio, self.custom_area_radio,
+            self.window_area_radio, self.custom_area_radio, self.auto_mode_check,
         ):
             widget.setEnabled(not locked)
+        auto = self.auto_mode_check.isChecked()
+        self.page_spin.setEnabled(not locked and not auto)
+        self.claude_cover_check.setEnabled(not locked and auto)
         # 領域選択ボタンは「カスタム領域」が選ばれているときだけ使える
         self.select_region_btn.setEnabled(
             not locked and self.custom_area_radio.isChecked()
@@ -516,6 +551,7 @@ class MainWindow(QMainWindow):
         self.finish_btn.setEnabled(False)
         self.warning_label.setVisible(False)
         self.progress_bar.setVisible(False)
+        self.status_label.setVisible(False)
 
         if self.captured_images:
             # デスクトップ通知
@@ -524,6 +560,10 @@ class MainWindow(QMainWindow):
                 "Kindle Page Capture",
                 f"キャプチャ完了: {len(self.captured_images)}ページ"
             )
+
+            if self.auto_mode_check.isChecked():
+                self._run_auto_pipeline()
+                return
 
             # 章分割ダイアログを表示
             from src.ui.chapter_dialog import ChapterDialog
@@ -534,6 +574,70 @@ class MainWindow(QMainWindow):
                 self
             )
             dialog.exec()
+
+    def _on_auto_mode_toggled(self, checked: bool):
+        """おまかせモードではページ数を使わない。Claude の設定はおまかせモード専用"""
+        self.page_spin.setEnabled(not checked)
+        self.claude_cover_check.setEnabled(checked)
+
+    def _run_auto_pipeline(self):
+        """撮れた画像から OCR 付き結合PDFを作り、章を自動判定する分割画面を開く"""
+        merged_path = self.output_dir / "merged.pdf"
+        if not self._generate_merged_with_progress(merged_path):
+            return  # 画像は残っているので、既存PDFの分割や再実行で続きができる
+
+        # PDFの対象外(重複で外した分など)の画像がある間は消さない
+        if not self.keep_images_check.isChecked() and not self.file_manager.images_not_in(
+            self.output_dir, self.captured_images
+        ):
+            self.file_manager.cleanup_images(self.output_dir)
+
+        from src.ui.pdf_split_dialog import PdfSplitDialog
+        dialog = PdfSplitDialog(
+            merged_path,
+            self,
+            output_dir=self.output_dir,
+            auto_detect=True,
+            allow_cover_detect=self.claude_cover_check.isChecked(),
+        )
+        dialog.exec()
+
+    def _generate_merged_with_progress(self, path: Path) -> bool:
+        """進捗ダイアログを出しながら OCR 付き結合PDFを作る。できたら True"""
+        total = len(self.captured_images)
+        progress = QProgressDialog(
+            "文字を読み取って結合PDFを作っています…", "キャンセル", 0, total, self
+        )
+        progress.setWindowTitle("結合PDFを作成")
+        progress.setMinimumDuration(0)
+
+        def on_page(done: int, _total: int):
+            progress.setValue(done)
+            progress.setLabelText(f"文字を読み取って結合PDFを作っています… {done} / {total}")
+            QApplication.processEvents()
+            if progress.wasCanceled():
+                raise GenerationCancelled()
+
+        try:
+            self.pdf_generator.generate(
+                self.captured_images, path, ocr=True, on_page=on_page
+            )
+        except GenerationCancelled:
+            QMessageBox.information(
+                self, "中止しました",
+                "結合PDFの作成をやめました。撮影した画像は残っています。\n"
+                f"{self.output_dir / 'images'}",
+            )
+            return False
+        except Exception as e:
+            QMessageBox.critical(
+                self, "エラー",
+                f"結合PDFを作れませんでした。撮影した画像は残っています。\n{e}",
+            )
+            return False
+        finally:
+            progress.close()
+        return True
 
     def _finish_early(self):
         """キャプチャをここまでで完了"""

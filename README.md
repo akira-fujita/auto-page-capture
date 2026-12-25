@@ -16,6 +16,7 @@ A macOS desktop tool that automatically captures Kindle app pages and converts t
 - **デスクトップ通知** / **Desktop notifications** — キャプチャ完了・PDF出力完了時にmacOS通知 / Notifies on capture and export completion
 - **テキスト埋め込み (OCR)** / **Embedded text (OCR)** — macOS Visionで認識したテキストレイヤーをPDFに重ねる（NotebookLMの精度向上） / Overlays a Vision-recognized text layer onto the PDF (improves NotebookLM accuracy)
 - **目次から章を自動解析** / **Auto chapter detection from TOC** — 目次ページを `claude` CLI に解析させ、章名とページ番号から章の区切り（開始ページ）を自動入力。キャプチャフローと既存PDF分割の両方で使え、印刷ページと実ページのズレはアンカー1点（印刷p.X = キャプチャ/PDF #Y）で補正。前付け（ローマ数字ページ）は自動的に別扱い。既存PDF分割では解析結果を行ごとに選別でき、「章のみ」ボタンで部見出しや参考文献・索引を一括除外して**章のPDFだけ**を出力できる（NotebookLM へのアップロードに便利） / Parse the table-of-contents pages via the `claude` CLI to auto-fill chapter start pages. Works in both the capture flow and the existing-PDF split flow; a one-point page anchor (printed p.X = capture/PDF #Y) bridges printed vs actual page numbers. Front matter (roman-numeral pages) is handled separately, and in the PDF-split flow you can select rows individually — the "章のみ" (chapters-only) button excludes part dividers and back matter so you export only the chapter PDFs (handy for uploading to NotebookLM)
+- **おまかせモード** / **Auto mode** — 最後まで撮影→OCR 付き結合PDF→章の自動判定→分割画面までを一続きで行う / Capture to the end, build an OCR'd PDF, detect chapters and open the split screen in one go
 - **章扉から章を検出（目次にページ番号が無い本向け）** / **Chapter-cover detection (for books whose TOC has no page numbers)** — Kindleの画面キャプチャPDFなど、目次にページ番号が印字されていない本では目次解析が使えない。全ページをサムネイル格子（コンタクトシート）にして `claude` CLI に渡し、章扉ページそのものを探して**物理ページを直接**得る。アンカー補正は不要。実行前に確認ダイアログが出る（ページ画像が外部に渡り、Claude の利用枠を消費するため）／進捗表示とキャンセルあり / For books like Kindle screen-capture PDFs whose TOC carries no printed page numbers, TOC analysis cannot work. This mode renders every page into thumbnail contact sheets, sends them to the `claude` CLI, and locates the chapter title pages themselves — yielding physical page numbers directly, with no anchor correction. A confirmation dialog always appears first (page images leave your machine and it consumes your Claude quota); progress and cancel are available
 
 ## 必要環境 / Requirements
@@ -86,6 +87,20 @@ Place `resources/app.png` (1024x1024 recommended) or `resources/app.icns` before
 4. **章分割（任意）** / **Split chapters (optional)** — キャプチャ完了後、サムネイルをクリックして章を区切る / After capture, click thumbnails to mark chapter boundaries
 5. **PDF出力** / **Export PDF** — 全ページ結合 or 章ごとのPDFを出力 / Export as merged or per-chapter PDFs
    - デフォルトで「テキストを埋め込む (OCR)」オプションが有効（macOS Visionで認識したテキストレイヤーをPDFに追加） / The "テキストを埋め込む (OCR)" option is enabled by default (adds Vision-recognized text layer to PDF)
+
+### おまかせモード / Auto mode
+
+本の最後まで撮影し、章の区切りを自動で判定した分割画面まで進めます。ページ数を数えて入力する必要はありません。
+Captures to the end of the book and opens the split screen with chapters already detected. No need to count pages.
+
+1. Kindle で本の1ページ目を開き、アプリの「更新」で対象ウィンドウを選ぶ / Open page 1 of the book in Kindle and select its window
+2. ページ送り方向を設定し、「おまかせモード」にチェックを入れて「キャプチャ開始」 / Set the page direction, check "おまかせモード" and start
+3. 同じ画面が3回続いたら撮影が止まり、OCR 付きの `merged.pdf` を作る（キャンセル可） / Capture stops when the same screen repeats 3 times; an OCR'd `merged.pdf` is built (cancellable)
+4. 分割画面と解析画面が開き、章を自動判定する。まず OCR の文字から「第N章」などの見出しを探し（手元で完結・無料）、見つからなければ Claude で章扉を探す（「Claude で章扉を探す」がオンのとき。ページ画像が Claude に送られる） / Chapters are detected: first from OCR'd headings (local, free), then by chapter-cover detection via Claude if allowed (page images are sent to Claude)
+5. 表で区切りを確かめ（「章のみ」も使える）、「この内容で章を設定」→「PDFを分割」 / Review the table, then apply and split
+
+> 章扉検出で章番号を読み違えることがあるため、出力前に必ず区切りを確認する作りにしています。
+> Chapter-cover detection can misread chapter numbers, so the boundaries are always reviewed before export.
 
 ### 既存PDFの分割 / Splitting existing PDFs
 
