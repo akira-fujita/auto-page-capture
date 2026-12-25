@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QMessageBox, QGroupBox, QScrollArea,
     QFileDialog,
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 
 from src.ui.chapter_dialog import Chapter
 from src.export.pdf_splitter import PdfSplitter
@@ -97,9 +97,18 @@ class _ChapterRow(QWidget):
 class PdfSplitDialog(QDialog):
     """既存PDF章分割ダイアログ"""
 
-    def __init__(self, pdf_path: Path, parent=None):
+    def __init__(
+        self,
+        pdf_path: Path,
+        parent=None,
+        output_dir: Path | None = None,
+        auto_detect: bool = False,
+        allow_cover_detect: bool = False,
+    ):
         super().__init__(parent)
         self.pdf_path = pdf_path
+        self._default_output_dir = output_dir
+        self._allow_cover_detect = allow_cover_detect
         self.splitter = PdfSplitter()
         self.page_count = self.splitter.get_page_count(pdf_path)
         self._chapter_rows: list[_ChapterRow] = []
@@ -108,6 +117,10 @@ class PdfSplitDialog(QDialog):
         # 初期状態: 全ページを1章として
         self._add_chapter_row("第1章", 1)
         self._update_ranges()
+
+        if auto_detect:
+            # おまかせモード: 表示されたら解析画面を開いて章の判定を始める
+            QTimer.singleShot(0, lambda: self._open_toc_analyze(auto=True))
 
     def _init_ui(self):
         """UIを初期化"""
@@ -134,7 +147,7 @@ class PdfSplitDialog(QDialog):
 
         self.toc_btn = QPushButton("目次から章を自動解析")
         self.toc_btn.setToolTip("目次ページを解析して、章名と開始ページを自動入力します。")
-        self.toc_btn.clicked.connect(self._open_toc_analyze)
+        self.toc_btn.clicked.connect(lambda: self._open_toc_analyze())
         layout.addWidget(self.toc_btn)
 
         # 章リスト
@@ -172,7 +185,7 @@ class PdfSplitDialog(QDialog):
         output_group = QGroupBox("出力先")
         output_layout = QHBoxLayout(output_group)
 
-        self.output_edit = QLineEdit(str(self.pdf_path.parent))
+        self.output_edit = QLineEdit(str(self._default_output_dir or self.pdf_path.parent))
         self.output_edit.setToolTip("分割したPDFの出力先フォルダ。実行時にタイムスタンプ付きサブフォルダを作成します。")
         browse_btn = QPushButton("参照...")
         browse_btn.clicked.connect(self._browse_output)
@@ -287,10 +300,15 @@ class PdfSplitDialog(QDialog):
         self._add_chapter_row(f"第{num}章", default_start)
         self._update_ranges()
 
-    def _open_toc_analyze(self):
-        """目次解析ダイアログを開き、確定したら章行を置換"""
+    def _open_toc_analyze(self, auto: bool = False):
+        """目次解析ダイアログを開き、確定したら章行を置換
+
+        auto=True なら開いた直後に章の自動判定を始めさせる(おまかせモード)。
+        """
         from src.ui.pdf_toc_analyze_dialog import PdfTocAnalyzeDialog
         dialog = PdfTocAnalyzeDialog(self.pdf_path, self.page_count, parent=self)
+        if auto:
+            dialog.start_auto_detect(self._allow_cover_detect)
         if dialog.exec() and dialog.selected_ranges:
             self._apply_toc_ranges(dialog.selected_ranges)
 

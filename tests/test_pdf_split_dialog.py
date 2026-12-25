@@ -161,3 +161,44 @@ def test_editing_start_does_not_cause_overlap(qapp, pdf_path, monkeypatch):
     chapters.sort(key=lambda c: c.start)
     # 章範囲が重複しない（前章 end < 次章 start）
     assert chapters[0].end < chapters[1].start
+
+
+def test_output_dir_defaults_to_given_dir(qapp, pdf_path, tmp_path):
+    """出力先を渡せば、それを出力先欄の既定にする"""
+    dialog = PdfSplitDialog(pdf_path, output_dir=tmp_path)
+    assert dialog.output_edit.text() == str(tmp_path)
+
+
+def test_auto_open_starts_detection_with_permission(qapp, pdf_path, monkeypatch):
+    """自動で開いた解析画面に判定を始めさせ、選んだ章を行に反映する"""
+    started = []
+
+    class _FakeDialog:
+        selected_ranges = [ChapterRange("第1章", 0, 4), ChapterRange("第2章", 5, 9)]
+
+        def __init__(self, *a, **k):
+            pass
+
+        def start_auto_detect(self, allow_cover):
+            started.append(allow_cover)
+
+        def exec(self):
+            return True
+
+    monkeypatch.setattr("src.ui.pdf_toc_analyze_dialog.PdfTocAnalyzeDialog", _FakeDialog)
+    # auto_detect=True だとタイマーが後のテストで発火するので、直接呼ぶ
+    dialog = PdfSplitDialog(pdf_path, allow_cover_detect=True)
+    dialog._open_toc_analyze(auto=True)
+    assert started == [True]
+    assert [r.name_edit.text() for r in dialog._chapter_rows] == ["第1章", "第2章"]
+
+
+def test_auto_detect_schedules_analyze(qapp, pdf_path, monkeypatch):
+    """auto_detect=True なら、解析画面を開く処理を予約する"""
+    scheduled = []
+    monkeypatch.setattr(
+        "src.ui.pdf_split_dialog.QTimer.singleShot",
+        lambda ms, fn: scheduled.append(ms),
+    )
+    PdfSplitDialog(pdf_path, auto_detect=True)
+    assert scheduled == [0]
