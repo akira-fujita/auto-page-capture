@@ -1,7 +1,9 @@
 # src/export/pdf_generator.py
 """PDF生成機能"""
 
+import os
 from pathlib import Path
+from typing import Callable
 import img2pdf
 from PIL import Image
 from reportlab.pdfgen import canvas
@@ -20,6 +22,10 @@ def _ensure_font():
         _font_registered = True
 
 
+class GenerationCancelled(Exception):
+    """PDF生成を途中でやめた(on_page から投げる)"""
+
+
 class PdfGenerator:
     """画像からPDFを生成するクラス"""
 
@@ -29,30 +35,43 @@ class PdfGenerator:
         output_path: Path,
         ocr: bool = False,
         ocr_engine=None,
+        on_page: Callable[[int, int], None] | None = None,
     ) -> None:
         """画像リストからPDFを生成。
 
         ocr=Trueのとき、各ページに見えないテキストレイヤーを重ねた
         検索可能PDFを生成する。ocr=Falseのときは従来通りの画像PDF。
+        on_page(済んだ枚数, 全体) は各ページの後に呼ぶ。ここで例外
+        (GenerationCancelled など)を投げると中断し、output_path は作らない。
         """
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        # 書きかけのPDFを本来の名前で残さないよう、別名に書いてから置き換える
+        part_path = output_path.with_name(output_path.name + ".part")
+        try:
+            if not ocr:
+                total = len(image_paths)
+                for i in range(total):
+                    if on_page:
+                        on_page(i + 1, total)
+                paths_str = [str(p) for p in image_paths]
+                with open(part_path, "wb") as f:
+                    f.write(img2pdf.convert(paths_str))
+            else:
+                if ocr_engine is None:
+                    from src.export.ocr_engine import VisionOcrEngine
+                    ocr_engine = VisionOcrEngine()
+                self._generate_with_ocr(image_paths, part_path, ocr_engine, on_page)
+            os.replace(part_path, output_path)
+        except BaseException:
+            if part_path.exists():
+                part_path.unlink()
+            raise
 
-        if not ocr:
-            paths_str = [str(p) for p in image_paths]
-            with open(output_path, "wb") as f:
-                f.write(img2pdf.convert(paths_str))
-            return
-
-        if ocr_engine is None:
-            from src.export.ocr_engine import VisionOcrEngine
-            ocr_engine = VisionOcrEngine()
-
-        self._generate_with_ocr(image_paths, output_path, ocr_engine)
-
-    def _generate_with_ocr(self, image_paths, output_path, ocr_engine) -> None:
+    def _generate_with_ocr(self, image_paths, output_path, ocr_engine, on_page=None) -> None:
         _ensure_font()
         c = canvas.Canvas(str(output_path))
-        for image_path in image_paths:
+        total = len(image_paths)
+        for index, image_path in enumerate(image_paths):
             with Image.open(image_path) as im:
                 px_w, px_h = im.size
                 dpi = im.info.get("dpi")
@@ -79,4 +98,6 @@ class PdfGenerator:
                 c.drawText(text_obj)
 
             c.showPage()
+            if on_page:
+                on_page(index + 1, total)
         c.save()
